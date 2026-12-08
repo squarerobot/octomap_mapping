@@ -79,10 +79,42 @@ void SquareOcTreeStamped::removeNodesByTime(uint32_t epoch, bool before)
   if (remove_all) {
     this->clear();
   } else {
+    // Not deleteNode(k): it leaks the child array of every inner node it empties.
     for (auto k : keys_to_remove) {
-      this->deleteNode(k);
+      if (this->root != NULL) {
+        deleteLeafRecurs(this->root, 0, k);
+      }
     }
   }
+}
+
+bool SquareOcTreeStamped::deleteLeafRecurs(
+  SquareOcTreeNodeStamped * node, unsigned int depth, const OcTreeKey & key)
+{
+  if (depth >= this->tree_depth) {  // on the last level: the parent deletes this leaf
+    return true;
+  }
+
+  unsigned int pos = computeChildIdx(key, this->tree_depth - 1 - depth);
+  if (!this->nodeChildExists(node, pos)) {
+    if (!this->nodeHasChildren(node) && node != this->root) {
+      // A pruned node covers the key: expand it so the leaf can be deleted.
+      this->expandNode(node);
+    } else {
+      return false;
+    }
+  }
+
+  SquareOcTreeNodeStamped * child = this->getNodeChild(node, pos);
+  if (deleteLeafRecurs(child, depth + 1, key)) {
+    child->releaseEmptyChildArray();
+    this->deleteNodeChild(node, pos);
+    if (!this->nodeHasChildren(node)) {
+      return true;
+    }
+    node->updateOccupancyChildren();
+  }
+  return false;
 }
 
 void SquareOcTreeStamped::updateNodeLogOdds(
