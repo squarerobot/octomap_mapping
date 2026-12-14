@@ -87,6 +87,25 @@ public:
     updateTimestamp();
   }
 
+  /**
+   * Frees the child pointer array once every child has been deleted. octomap's
+   * deleteNode leaves it allocated when it deletes the node, which leaks the array and
+   * fails the destructor's `children == NULL` assert in builds with asserts on.
+   */
+  inline void releaseEmptyChildArray()
+  {
+    if (children == NULL) {
+      return;
+    }
+    for (unsigned int i = 0; i < 8; ++i) {
+      if (children[i] != NULL) {
+        return;
+      }
+    }
+    delete[] children;
+    children = NULL;
+  }
+
 protected:
   uint32_t timestamp;
   static uint32_t time;
@@ -121,6 +140,14 @@ public:
   void removeNodesByTime(uint32_t epoch, bool before);
   // Updates the log odds of a node by update
   void updateNodeLogOdds(SquareOcTreeNodeStamped * node, const float & update) const override;
+
+private:
+  /**
+   * octomap's deleteNodeRecurs at full depth, except that a node whose children are all
+   * gone frees its child array before it is deleted (see releaseEmptyChildArray).
+   * @return true if @p node has no children left and its parent should delete it.
+   */
+  bool deleteLeafRecurs(SquareOcTreeNodeStamped * node, unsigned int depth, const OcTreeKey & key);
 
 protected:
   /**
