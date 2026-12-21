@@ -310,8 +310,10 @@ OctomapServer::OctomapServer(const rclcpp::NodeOptions & node_options)
     this->get_node_base_interface(),
     this->get_node_timers_interface());
   tf2_buffer_->setCreateTimerInterface(timer_interface);
-  tf2_listener_ =
-    std::make_shared<tf2_ros::TransformListener>(*tf2_buffer_);
+  // The message filter delivers delayed clouds on the thread supplying TF.
+  // Use the server's mutually exclusive callback group so a map clear cannot
+  // delete the tree while a delayed cloud is inserting or publishing it.
+  tf2_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf2_buffer_, this, false);
 
   using std::chrono_literals::operator""s;
 #ifdef USE_OLD_RMW_QOS_MESSAGE_FILTERS
@@ -323,6 +325,7 @@ OctomapServer::OctomapServer(const rclcpp::NodeOptions & node_options)
     point_cloud_sub_, *tf2_buffer_, world_frame_id_, 5, this->get_node_logging_interface(),
     this->get_node_clock_interface(), 5s);
 
+  configureCloudFrames();
   tf_point_cloud_sub_->registerCallback(&OctomapServer::insertCloudCallback, this);
 
   // transient_local so a (re)started server inherits the current bounds mode
@@ -427,9 +430,9 @@ void OctomapServer::insertCloudCallback(const PointCloud2::ConstSharedPtr cloud)
 
   geometry_msgs::msg::TransformStamped sensor_to_world_transform_stamped;
   try {
+    // The filter already waited for this transform. Waiting here would block TF.
     sensor_to_world_transform_stamped = tf2_buffer_->lookupTransform(
-      world_frame_id_, cloud->header.frame_id, cloud->header.stamp,
-      rclcpp::Duration::from_seconds(1.0));
+      world_frame_id_, cloud->header.frame_id, cloud->header.stamp);
   } catch (const tf2::TransformException & ex) {
     RCLCPP_WARN(this->get_logger(), "%s", ex.what());
     return;
@@ -453,20 +456,16 @@ void OctomapServer::insertCloudCallback(const PointCloud2::ConstSharedPtr cloud)
     geometry_msgs::msg::TransformStamped sensor_to_base_transform_stamped;
     geometry_msgs::msg::TransformStamped base_to_world_transform_stamped;
     try {
-      tf2_buffer_->canTransform(
-        base_frame_id_, cloud->header.frame_id, cloud->header.stamp,
-        rclcpp::Duration::from_seconds(0.2));
       sensor_to_base_transform_stamped = tf2_buffer_->lookupTransform(
-        base_frame_id_, cloud->header.frame_id, cloud->header.stamp,
-        rclcpp::Duration::from_seconds(1.0));
+        base_frame_id_, cloud->header.frame_id, cloud->header.stamp);
       base_to_world_transform_stamped = tf2_buffer_->lookupTransform(
-        world_frame_id_, base_frame_id_, cloud->header.stamp,
-        rclcpp::Duration::from_seconds(1.0));
+        world_frame_id_, base_frame_id_, cloud->header.stamp);
     } catch (const tf2::TransformException & ex) {
       RCLCPP_ERROR_STREAM(
         get_logger(),
         "Transform error for ground plane filter: " << ex.what() << ", quitting callback.\n"
           "You need to set the base_frame_id or disable filter_ground.");
+      return;
     }
 
     // transform pointcloud from sensor frame to fixed robot frame
@@ -1473,6 +1472,18 @@ bool OctomapServer::isSpeckleNode(const octomap::OcTreeKey & n_key) const
   return neighbor_found;
 }
 
+void OctomapServer::configureCloudFrames()
+{
+  // Wait asynchronously for every frame needed by insertCloudCallback. Pending
+  // requests use the previous target count when the ground filter is toggled.
+  tf_point_cloud_sub_->clear();
+  if (filter_ground_plane_) {
+    tf_point_cloud_sub_->setTargetFrames({world_frame_id_, base_frame_id_});
+  } else {
+    tf_point_cloud_sub_->setTargetFrame(world_frame_id_);
+  }
+}
+
 rcl_interfaces::msg::SetParametersResult OctomapServer::onParameter(
   const std::vector<rclcpp::Parameter> & parameters)
 {
@@ -1490,7 +1501,11 @@ rcl_interfaces::msg::SetParametersResult OctomapServer::onParameter(
   update_param(parameters, "occupancy_min_z", occupancy_min_z_);
   update_param(parameters, "occupancy_max_z", occupancy_max_z_);
   update_param(parameters, "filter_speckles", filter_speckles_);
+  const bool was_filtering_ground = filter_ground_plane_;
   update_param(parameters, "filter_ground_plane", filter_ground_plane_);
+  if (was_filtering_ground != filter_ground_plane_) {
+    configureCloudFrames();
+  }
   update_param(parameters, "compress_map", compress_map_);
   update_param(parameters, "incremental_2D_projection", incremental_2D_projection_);
   update_param(parameters, "ground_filter_distance", ground_filter_distance_);

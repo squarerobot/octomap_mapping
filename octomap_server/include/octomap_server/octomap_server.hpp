@@ -161,6 +161,8 @@ protected:
            key[1] <= update_bbox_max_[1];
   }
 
+  void configureCloudFrames();
+
   OnSetParametersCallbackHandle::SharedPtr set_param_res_;
   rcl_interfaces::msg::SetParametersResult onParameter(
     const std::vector<rclcpp::Parameter> & parameters);
