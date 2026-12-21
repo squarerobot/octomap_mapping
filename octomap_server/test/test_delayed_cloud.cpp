@@ -115,5 +115,21 @@ TEST(OctomapServer, GroundFilterWaitsForBaseFrame)
     rclcpp::spin_until_future_complete(server, inserted, 5s), rclcpp::FutureReturnCode::SUCCESS);
   rclcpp::shutdown();
 }
+
+TEST(OctomapServer, ShutdownWithPendingCloud)
+{
+  rclcpp::init(0, nullptr);
+  auto server = std::make_shared<TestServer>(rclcpp::NodeOptions{});
+  auto inserted = server->insertion_thread.get_future();
+
+  // The filter must cancel its outstanding request while the TF buffer is alive.
+  auto cloud = std::make_shared<PointCloud2>();
+  cloud->header.frame_id = "missing_at_shutdown";
+  cloud->header.stamp = server->now();
+  server->queueCloud(cloud);
+  EXPECT_EQ(inserted.wait_for(std::chrono::seconds(0)), std::future_status::timeout);
+  rclcpp::shutdown();
+  server.reset();
+}
 }  // namespace
 }  // namespace octomap_server
