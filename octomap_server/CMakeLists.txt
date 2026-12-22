@@ -105,6 +105,10 @@ rclcpp_components_register_node(octomap_saver
 )
 
 if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(test_delayed_cloud test/test_delayed_cloud.cpp)
+  target_link_libraries(test_delayed_cloud octomap_server)
+
   find_package(ament_lint_auto REQUIRED)
   ament_lint_auto_find_test_dependencies()
 endif()

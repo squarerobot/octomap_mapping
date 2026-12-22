@@ -161,6 +161,8 @@ protected:
            key[1] <= update_bbox_max_[1];
   }
 
+  void configureCloudFrames();
+
   OnSetParametersCallbackHandle::SharedPtr set_param_res_;
   rcl_interfaces::msg::SetParametersResult onParameter(
     const std::vector<rclcpp::Parameter> & parameters);
@@ -280,6 +282,8 @@ protected:
   rclcpp::Publisher<PointCloud2>::SharedPtr point_cloud_pub_;
   rclcpp::Publisher<OccupancyGrid>::SharedPtr map_pub_;
   rclcpp::Publisher<MarkerArray>::SharedPtr fmarker_pub_;
+  // Outlive the filter, which cancels pending TF requests on destruction.
+  std::shared_ptr<tf2_ros::Buffer> tf2_buffer_;
   message_filters::Subscriber<PointCloud2> point_cloud_sub_;
   std::shared_ptr<tf2_ros::MessageFilter<PointCloud2>> tf_point_cloud_sub_;
   rclcpp::Service<OctomapSrv>::SharedPtr octomap_binary_srv_;
@@ -289,7 +293,6 @@ protected:
   rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr use_sensor_range_bounds_sub_;
   rclcpp::Subscription<builtin_interfaces::msg::Time>::SharedPtr clear_map_after_sub_;
   rclcpp::Subscription<builtin_interfaces::msg::Time>::SharedPtr clear_map_before_sub_;
-  std::shared_ptr<tf2_ros::Buffer> tf2_buffer_;
   std::shared_ptr<tf2_ros::TransformListener> tf2_listener_;
 
   std::unique_ptr<OcTreeT> octree_;
