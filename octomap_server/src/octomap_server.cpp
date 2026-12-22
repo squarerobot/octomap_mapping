@@ -310,9 +310,7 @@ OctomapServer::OctomapServer(const rclcpp::NodeOptions & node_options)
     this->get_node_base_interface(),
     this->get_node_timers_interface());
   tf2_buffer_->setCreateTimerInterface(timer_interface);
-  // The message filter delivers delayed clouds on the thread supplying TF.
-  // Use the server's mutually exclusive callback group so a map clear cannot
-  // delete the tree while a delayed cloud is inserting or publishing it.
+  // Delayed clouds run on the TF callback thread. Serialize them with map clears.
   tf2_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf2_buffer_, this, false);
 
   using std::chrono_literals::operator""s;
@@ -430,7 +428,6 @@ void OctomapServer::insertCloudCallback(const PointCloud2::ConstSharedPtr cloud)
 
   geometry_msgs::msg::TransformStamped sensor_to_world_transform_stamped;
   try {
-    // The filter already waited for this transform. Waiting here would block TF.
     sensor_to_world_transform_stamped = tf2_buffer_->lookupTransform(
       world_frame_id_, cloud->header.frame_id, cloud->header.stamp);
   } catch (const tf2::TransformException & ex) {
@@ -1474,8 +1471,7 @@ bool OctomapServer::isSpeckleNode(const octomap::OcTreeKey & n_key) const
 
 void OctomapServer::configureCloudFrames()
 {
-  // Wait asynchronously for every frame needed by insertCloudCallback. Pending
-  // requests use the previous target count when the ground filter is toggled.
+  // Pending clouds still expect the previous number of transforms.
   tf_point_cloud_sub_->clear();
   if (filter_ground_plane_) {
     tf_point_cloud_sub_->setTargetFrames({world_frame_id_, base_frame_id_});

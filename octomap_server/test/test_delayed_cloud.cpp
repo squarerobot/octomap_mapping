@@ -40,96 +40,79 @@ namespace octomap_server
 {
 namespace
 {
+using namespace std::chrono_literals;
+
 class TestServer : public OctomapServer
 {
 public:
   using OctomapServer::OctomapServer;
-
-  void queueCloud(const PointCloud2::ConstSharedPtr & cloud)
-  {
-    tf_point_cloud_sub_->add(cloud);
-  }
+  std::promise<std::thread::id> inserted;
 
   void insertCloudCallback(const PointCloud2::ConstSharedPtr) override
   {
-    insertion_thread.set_value(std::this_thread::get_id());
+    inserted.set_value(std::this_thread::get_id());
   }
 
-  std::promise<std::thread::id> insertion_thread;
+  void queueCloud(const char * frame)
+  {
+    auto cloud = std::make_shared<PointCloud2>();
+    cloud->header.frame_id = frame;
+    cloud->header.stamp = now();
+    tf_point_cloud_sub_->add(cloud);
+  }
 };
 
-TEST(OctomapServer, DelayedCloudRunsOnMapExecutor)
+class CloudFilter : public ::testing::Test
 {
-  using namespace std::chrono_literals;
-  rclcpp::init(0, nullptr);
-  auto server = std::make_shared<TestServer>(rclcpp::NodeOptions{});
-  tf2_ros::StaticTransformBroadcaster broadcaster(server);
-  auto inserted = server->insertion_thread.get_future();
+protected:
+  void SetUp() override
+  {
+    rclcpp::init(0, nullptr);
+    server = std::make_shared<TestServer>(rclcpp::NodeOptions{});
+    inserted = server->inserted.get_future();
+  }
 
-  // Queue directly in the filter so TF is guaranteed to arrive second.
-  auto cloud = std::make_shared<PointCloud2>();
-  cloud->header.frame_id = "delayed_cloud_sensor";
-  cloud->header.stamp = server->now();
-  server->queueCloud(cloud);
-  EXPECT_EQ(inserted.wait_for(0s), std::future_status::timeout);
+  void TearDown() override
+  {
+    rclcpp::shutdown();
+    server.reset();
+  }
 
-  geometry_msgs::msg::TransformStamped transform;
-  transform.header.stamp = cloud->header.stamp;
-  transform.header.frame_id = "map";
-  transform.child_frame_id = cloud->header.frame_id;
-  transform.transform.rotation.w = 1.0;
-  broadcaster.sendTransform(transform);
+  void expectDelayedInsertion(const char * sensor, const char * missing_frame)
+  {
+    tf2_ros::StaticTransformBroadcaster broadcaster(server);
+    server->queueCloud(sensor);
+    EXPECT_EQ(inserted.wait_for(0s), std::future_status::timeout);
 
-  // A separate TF thread could insert while the executor clears the same tree.
-  auto result = rclcpp::spin_until_future_complete(server, inserted, 5s);
-  EXPECT_EQ(result, rclcpp::FutureReturnCode::SUCCESS);
-  if (result == rclcpp::FutureReturnCode::SUCCESS) {
+    geometry_msgs::msg::TransformStamped tf;
+    tf.header.frame_id = "map";
+    tf.child_frame_id = missing_frame;
+    tf.transform.rotation.w = 1.0;
+    broadcaster.sendTransform(tf);
+    ASSERT_EQ(
+      rclcpp::spin_until_future_complete(server, inserted, 5s), rclcpp::FutureReturnCode::SUCCESS);
     EXPECT_EQ(inserted.get(), std::this_thread::get_id());
   }
-  rclcpp::shutdown();
+
+  std::shared_ptr<TestServer> server;
+  std::future<std::thread::id> inserted;
+};
+
+TEST_F(CloudFilter, DelayedCloudRunsOnMapExecutor)
+{
+  expectDelayedInsertion("sensor", "sensor");
 }
 
-TEST(OctomapServer, GroundFilterWaitsForBaseFrame)
+TEST_F(CloudFilter, GroundFilterWaitsForBaseFrame)
 {
-  using namespace std::chrono_literals;
-  rclcpp::init(0, nullptr);
-  auto server = std::make_shared<TestServer>(rclcpp::NodeOptions{});
-  tf2_ros::StaticTransformBroadcaster broadcaster(server);
-  auto inserted = server->insertion_thread.get_future();
+  ASSERT_TRUE(server->set_parameter(rclcpp::Parameter("filter_ground_plane", true)).successful);
+  expectDelayedInsertion("map", "base_footprint");
+}
 
-  // The cloud is already in the world frame. Only the base transform is missing.
-  EXPECT_TRUE(server->set_parameter(rclcpp::Parameter("filter_ground_plane", true)).successful);
-  auto cloud = std::make_shared<PointCloud2>();
-  cloud->header.frame_id = "map";
-  cloud->header.stamp = server->now();
-  server->queueCloud(cloud);
+TEST_F(CloudFilter, ShutdownWithPendingCloud)
+{
+  server->queueCloud("missing_at_shutdown");
   EXPECT_EQ(inserted.wait_for(0s), std::future_status::timeout);
-
-  geometry_msgs::msg::TransformStamped transform;
-  transform.header.stamp = cloud->header.stamp;
-  transform.header.frame_id = "map";
-  transform.child_frame_id = "base_footprint";
-  transform.transform.rotation.w = 1.0;
-  broadcaster.sendTransform(transform);
-  EXPECT_EQ(
-    rclcpp::spin_until_future_complete(server, inserted, 5s), rclcpp::FutureReturnCode::SUCCESS);
-  rclcpp::shutdown();
-}
-
-TEST(OctomapServer, ShutdownWithPendingCloud)
-{
-  rclcpp::init(0, nullptr);
-  auto server = std::make_shared<TestServer>(rclcpp::NodeOptions{});
-  auto inserted = server->insertion_thread.get_future();
-
-  // The filter must cancel its outstanding request while the TF buffer is alive.
-  auto cloud = std::make_shared<PointCloud2>();
-  cloud->header.frame_id = "missing_at_shutdown";
-  cloud->header.stamp = server->now();
-  server->queueCloud(cloud);
-  EXPECT_EQ(inserted.wait_for(std::chrono::seconds(0)), std::future_status::timeout);
-  rclcpp::shutdown();
-  server.reset();
 }
 }  // namespace
 }  // namespace octomap_server

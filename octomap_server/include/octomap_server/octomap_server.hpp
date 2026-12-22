@@ -282,8 +282,7 @@ protected:
   rclcpp::Publisher<PointCloud2>::SharedPtr point_cloud_pub_;
   rclcpp::Publisher<OccupancyGrid>::SharedPtr map_pub_;
   rclcpp::Publisher<MarkerArray>::SharedPtr fmarker_pub_;
-  // The filter cancels pending transforms in its destructor. Declare the
-  // buffer first so it outlives the filter and the listener.
+  // Outlive the filter, which cancels pending TF requests on destruction.
   std::shared_ptr<tf2_ros::Buffer> tf2_buffer_;
   message_filters::Subscriber<PointCloud2> point_cloud_sub_;
   std::shared_ptr<tf2_ros::MessageFilter<PointCloud2>> tf_point_cloud_sub_;
